@@ -6,6 +6,7 @@ título, empresa, ciudad y la plataforma de origen.
 """
 import logging
 import re
+import time
 from typing import List, Dict
 
 from bs4 import BeautifulSoup
@@ -88,9 +89,10 @@ class CVMatcherAdapter(BaseJobAdapter):
     def fetch_listings(self, limit: int = 15, known_urls: set[str] | None = None) -> List[JobListing]:
         listings: List[JobListing] = []
         seen = set(known_urls or ())
+        start_ts = time.monotonic()
         with self._client() as client:
             for keyword in self.keywords:
-                if len(listings) >= limit:
+                if len(listings) >= limit or self._budget_exceeded(start_ts):
                     break
                 resp = self._get(client, LIST_URL, params={"de": keyword, "en": "lima"})
                 if resp is None:

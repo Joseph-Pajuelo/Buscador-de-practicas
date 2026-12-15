@@ -102,17 +102,18 @@ class BumeranAdapter(BaseJobAdapter):
     def fetch_listings(self, limit: int = 15, known_urls: set[str] | None = None) -> List[JobListing]:
         listings: List[JobListing] = []
         seen_urls = set(known_urls or ())
+        start_ts = time.monotonic()
 
         with httpx.Client(headers=self.api_headers, timeout=15.0, follow_redirects=True) as client:
             for query in self.keywords:
-                if len(listings) >= limit:
+                if len(listings) >= limit or self._budget_exceeded(start_ts):
                     break
                 for page in (0, 1, 2):
-                    if len(listings) >= limit:
+                    if len(listings) >= limit or self._budget_exceeded(start_ts):
                         break
                     try:
                         resp = None
-                        retry_delays = (2.0, 5.0)
+                        retry_delays = (1.5, 3.0)
                         for attempt in range(len(retry_delays) + 1):
                             time.sleep(self.request_delay)
                             try:

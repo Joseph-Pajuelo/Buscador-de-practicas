@@ -5,6 +5,7 @@ sin parámetros de filtro bloqueados (dis=, sal=, etc.).
 """
 import logging
 import re
+import time
 import unicodedata
 from typing import List, Dict
 
@@ -86,14 +87,15 @@ class ComputrabajoAdapter(BaseJobAdapter):
     def fetch_listings(self, limit: int = 15, known_urls: set[str] | None = None) -> List[JobListing]:
         found: Dict[str, Dict] = {}
         skip_urls = set(known_urls or ())
+        start_ts = time.monotonic()
         with self._client() as client:
             for idx, keyword in enumerate(self.keywords):
-                if len(found) >= limit:
+                if len(found) >= limit or self._budget_exceeded(start_ts):
                     break
                 url = f"{BASE_URL}/trabajo-de-{_slugify(keyword)}-en-lima"
                 pages = (1, 2, 3) if idx < 12 else (1, 2)
                 for page in pages:
-                    if len(found) >= limit:
+                    if len(found) >= limit or self._budget_exceeded(start_ts):
                         break
                     resp = self._get(client, url, params={"p": page} if page > 1 else None)
                     if resp is None:
@@ -117,6 +119,8 @@ class ComputrabajoAdapter(BaseJobAdapter):
 
             listings: List[JobListing] = []
             for item in found.values():
+                if self._budget_exceeded(start_ts):
+                    break
                 resp = self._get(client, item["url"])
                 description = self.parse_detail(resp.text) if resp else ""
                 logo_url = self.parse_detail_logo(resp.text) if resp else None

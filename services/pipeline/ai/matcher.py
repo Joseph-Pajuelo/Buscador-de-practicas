@@ -3,7 +3,6 @@ import json
 import logging
 import re
 import time
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Dict, Any, List
 from dotenv import load_dotenv
@@ -20,8 +19,7 @@ logger = logging.getLogger(__name__)
 ENV_PATH = Path(__file__).resolve().parent.parent / ".env"
 
 # Un razonamiento Chain-of-Thought completo requiere un margen de tiempo controlado.
-LLM_TIMEOUT_SECONDS = 35.0
-_LLM_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="gemini-cot")
+LLM_TIMEOUT_SECONDS = 18.0
 
 
 def resolve_gemini_api_key(explicit_key: str | None = None) -> str | None:
@@ -53,8 +51,8 @@ class JobMatcherAI:
        degrada el resto del lote al motor heurístico sin detener el pipeline.
     """
     MODEL_ID = "gemini-4-hydrogen"
-    LLM_MIN_CALL_INTERVAL_SECONDS = 0.6
-    LLM_RETRY_DELAYS = (2.0, 5.0)
+    LLM_MIN_CALL_INTERVAL_SECONDS = 0.4
+    LLM_RETRY_DELAYS = (2.0,)
     CIRCUIT_BREAKER_THRESHOLD = 3
 
     def __init__(self, api_key: str | None = None):
@@ -68,7 +66,10 @@ class JobMatcherAI:
                 from google import genai
                 self.client = genai.Client(
                     api_key=self.api_key,
-                    http_options={"timeout": int(LLM_TIMEOUT_SECONDS * 1000) + 5000},
+                    http_options={
+                        "timeout": int(LLM_TIMEOUT_SECONDS * 1000),
+                        "retry_options": {"attempts": 1},
+                    },
                 )
                 logger.info(f"Cliente Gemini ({self.MODEL_ID}) inicializado exitosamente.")
             except Exception as e:
@@ -95,6 +96,13 @@ class JobMatcherAI:
                 "model not found",
             )
         )
+
+    @staticmethod
+    def _is_timeout_error(exc: Exception) -> bool:
+        if isinstance(exc, TimeoutError):
+            return True
+        msg = f"{type(exc).__name__} {exc}".lower()
+        return any(marker in msg for marker in ("timeout", "timed out", "deadline_exceeded"))
 
     @staticmethod
     def _is_transient_llm_error(exc: Exception) -> bool:
@@ -165,11 +173,13 @@ class JobMatcherAI:
                 time.sleep(self.LLM_MIN_CALL_INTERVAL_SECONDS - elapsed)
             self._last_llm_call_ts = time.monotonic()
 
+            attempt_start = time.monotonic()
             try:
-                future = _LLM_EXECUTOR.submit(self._call_gemini, listing, candidate_profile)
-                return future.result(timeout=LLM_TIMEOUT_SECONDS)
+                return self._call_gemini(listing, candidate_profile)
             except Exception as exc:
                 if self._is_fatal_llm_error(exc):
+                    raise
+                if self._is_timeout_error(exc) and (time.monotonic() - attempt_start) >= LLM_TIMEOUT_SECONDS * 0.8:
                     raise
                 is_json_err = isinstance(exc, ValueError) and not self._is_transient_llm_error(exc)
                 if is_json_err:
@@ -205,6 +215,7 @@ class JobMatcherAI:
                 "mime_type": "application/json",
                 "schema": LLMJobAssessment.model_json_schema(),
             },
+            timeout=LLM_TIMEOUT_SECONDS,
             store=False,
         )
         if not interaction.output_text:

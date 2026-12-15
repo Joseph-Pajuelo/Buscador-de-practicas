@@ -295,3 +295,46 @@ def test_adapter_scoping_and_pipeline_off_career_filtering(monkeypatch, tmp_path
     assert summary["filtered_off_career"] == 2
     assert summary["new"] == 1
     assert summary["evaluated"] == 1
+
+
+def test_run_pipeline_parallelizes_adapters_and_isolates_failures(tmp_path, monkeypatch):
+    import threading
+    from storage.sqlite_repo import SqliteRepository
+
+    barrier = threading.Barrier(2, timeout=3.0)
+
+    class HealthyAdapter:
+        name = "HealthyPortal"
+
+        def fetch_listings(self, limit=40, known_urls=None):
+            barrier.wait()
+            return [
+                JobListing(
+                    source=JobSource.BUMERAN,
+                    title="Practicante Preprofesional de Sistemas",
+                    company="BCP",
+                    location="San Isidro, Lima",
+                    modality=Modality.HIBRIDO,
+                    url="https://example.com/healthy-1",
+                    raw_description="Estudiante de 8vo ciclo de Ingeniería de Sistemas con Python y SQL.",
+                )
+            ]
+
+    class FailingAdapter:
+        name = "FailingPortal"
+
+        def fetch_listings(self, limit=40, known_urls=None):
+            barrier.wait()
+            raise RuntimeError("Portal explosion")
+
+    test_repo = SqliteRepository(db_path=str(tmp_path / "pipeline_parallel_test.db"))
+    monkeypatch.setattr("run.get_adapters", lambda: [HealthyAdapter(), FailingAdapter()])
+    monkeypatch.setattr("run.get_repository", lambda backend="sqlite": test_repo)
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+
+    summary = run_pipeline(limit_per_source=10, backend="sqlite")
+    assert summary["extracted"] == 1
+    assert summary["new"] == 1
+    assert summary["evaluated"] == 1
+    assert summary["per_source"]["HealthyPortal"]["new"] == 1
+    assert summary["per_source"]["FailingPortal"]["extracted"] == 0

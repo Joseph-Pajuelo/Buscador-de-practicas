@@ -4,7 +4,7 @@ from adapters.computrabajo import ComputrabajoAdapter
 from adapters.cvmatcher import CVMatcherAdapter
 from adapters.practicas_pe import PracticasPeAdapter
 from bs4 import BeautifulSoup
-from ai.matcher import JobMatcherAI
+from ai.matcher import JobMatcherAI, LLM_TIMEOUT_SECONDS
 from config.candidate_profile import CANDIDATE_PROFILE
 from domain.enums import JobSource, Modality
 from domain.models import JobListing
@@ -304,6 +304,7 @@ def test_job_matcher_model_retries_and_circuit_breaker(monkeypatch):
     call_kwargs = fake_client.interactions.create.call_args.kwargs
     assert call_kwargs["model"] == "gemini-4-hydrogen"
     assert call_kwargs["generation_config"] == {"thinking_level": "low"}
+    assert call_kwargs["timeout"] == LLM_TIMEOUT_SECONDS
     assert call_kwargs["store"] is False
 
     # Circuit breaker opens only after 3 consecutive non-fatal failures
@@ -331,4 +332,68 @@ def test_is_lima_or_remote_location():
     assert is_lima_or_remote_location("Trujillo, La Libertad", Modality.HIBRIDO) is False
     assert is_lima_or_remote_location("4,3", Modality.PRESENCIAL, "Practicante de Sistemas - Cusco") is False
     assert is_lima_or_remote_location("4,3", Modality.PRESENCIAL, "Practicante de Sistemas") is True
+
+
+def test_job_matcher_skips_retry_after_full_timeout(monkeypatch):
+    import ai.matcher as matcher_mod
+    from unittest.mock import MagicMock
+
+    assert not hasattr(matcher_mod, "_LLM_EXECUTOR")
+
+    now = [100.0]
+    monkeypatch.setattr("ai.matcher.time.monotonic", lambda: now[0])
+    monkeypatch.setattr("ai.matcher.time.sleep", lambda _: None)
+
+    matcher = JobMatcherAI(api_key=None)
+    matcher.client = MagicMock()
+    calls = 0
+
+    def fake_call_gemini(listing, profile):
+        nonlocal calls
+        calls += 1
+        now[0] += LLM_TIMEOUT_SECONDS + 1.0
+        raise TimeoutError("Read timed out")
+
+    monkeypatch.setattr(matcher, "_call_gemini", fake_call_gemini)
+
+    listing = JobListing(
+        source=JobSource.BUMERAN,
+        title="Practicante Pre Profesional de Sistemas",
+        company="BCP",
+        location="San Isidro, Lima",
+        modality=Modality.HIBRIDO,
+        url="https://bumeran.com.pe/empleos/9002.html",
+        raw_description="Estudiante de 8vo ciclo de Ingeniería de Sistemas.",
+    )
+
+    try:
+        matcher.assess_with_gemini(listing, CANDIDATE_PROFILE)
+        assert False, "Expected TimeoutError"
+    except TimeoutError:
+        pass
+
+    assert calls == 1
+
+
+def test_linkedin_adapter_stops_on_consecutive_429(monkeypatch):
+    from types import SimpleNamespace
+    import httpx
+
+    monkeypatch.setattr("adapters.base.time.sleep", lambda _: None)
+
+    raw_calls = 0
+
+    def fake_get(self, url, **kwargs):
+        nonlocal raw_calls
+        raw_calls += 1
+        return SimpleNamespace(status_code=429, headers={}, text="")
+
+    monkeypatch.setattr(httpx.Client, "get", fake_get)
+
+    adapter = LinkedInGuestAdapter(keywords=["k1", "k2", "k3", "k4", "k5", "k6"])
+    results = adapter.fetch_listings(limit=20)
+
+    assert results == []
+    assert adapter._is_rate_limited() is True
+    assert raw_calls == 6
 

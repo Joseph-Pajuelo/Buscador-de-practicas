@@ -116,13 +116,14 @@ class PracticasPeAdapter(BaseJobAdapter):
     def fetch_listings(self, limit: int = 15, known_urls: set[str] | None = None) -> List[JobListing]:
         results: List[JobListing] = []
         seen_urls = set(known_urls or ())
+        start_ts = time.monotonic()
 
         with httpx.Client(headers=self.default_headers, timeout=12.0, follow_redirects=True) as client:
             for cat_url in self.CATEGORY_URLS:
-                if len(results) >= limit:
+                if len(results) >= limit or self._budget_exceeded(start_ts):
                     break
                 for page in (1, 2, 3):
-                    if len(results) >= limit:
+                    if len(results) >= limit or self._budget_exceeded(start_ts):
                         break
                     try:
                         resp = client.get(
@@ -161,7 +162,7 @@ class PracticasPeAdapter(BaseJobAdapter):
 
                         page_had_recent = False
                         for href, anchor_text in offer_links:
-                            if len(results) >= limit:
+                            if len(results) >= limit or self._budget_exceeded(start_ts):
                                 break
                             try:
                                 detail_resp = client.get(href)

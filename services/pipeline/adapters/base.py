@@ -208,10 +208,13 @@ class BaseJobAdapter(ABC):
     """
     #: Pausa entre peticiones al mismo sitio (scraping cortés)
     request_delay: float = 0.6
-    retry_delays: tuple[float, ...] = (2.0, 5.0)
+    retry_delays: tuple[float, ...] = (1.5, 3.0)
+    max_consecutive_rate_limits: int | None = None
+    max_runtime_seconds: float = 210.0
 
     def __init__(self, name: str):
         self.name = name
+        self._consecutive_rate_limits: int = 0
         self.default_headers = {
             "User-Agent": (
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -222,11 +225,27 @@ class BaseJobAdapter(ABC):
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8"
         }
 
+    def _reset_rate_limit_state(self) -> None:
+        self._consecutive_rate_limits = 0
+
+    def _is_rate_limited(self) -> bool:
+        return (
+            self.max_consecutive_rate_limits is not None
+            and self._consecutive_rate_limits >= self.max_consecutive_rate_limits
+        )
+
+    def _budget_exceeded(self, start_ts: float, budget_seconds: float | None = None) -> bool:
+        budget = self.max_runtime_seconds if budget_seconds is None else budget_seconds
+        return (time.monotonic() - start_ts) >= budget
+
     def _client(self) -> httpx.Client:
         return httpx.Client(headers=self.default_headers, timeout=15.0, follow_redirects=True)
 
     def _get(self, client: httpx.Client, url: str, **kwargs) -> httpx.Response | None:
         """GET con pausa cortés y reintentos ante errores transitorios (429/5xx/red)."""
+        if self._is_rate_limited():
+            return None
+
         transient_codes = {429, 500, 502, 503, 504}
         max_attempts = len(self.retry_delays) + 1
         for attempt in range(max_attempts):
@@ -234,17 +253,27 @@ class BaseJobAdapter(ABC):
                 time.sleep(self.request_delay)
                 resp = client.get(url, **kwargs)
                 if resp.status_code == 200:
+                    self._consecutive_rate_limits = 0
                     return resp
                 if resp.status_code in transient_codes and attempt + 1 < max_attempts:
                     retry_after_raw = resp.headers.get("Retry-After")
                     wait_seconds = self.retry_delays[attempt]
                     if retry_after_raw and retry_after_raw.strip().isdigit():
-                        wait_seconds = min(10.0, max(1.0, float(retry_after_raw.strip())))
+                        wait_seconds = min(5.0, max(1.0, float(retry_after_raw.strip())))
                     logger.warning(
                         f"[{self.name}] HTTP {resp.status_code} en {url}, reintentando en {wait_seconds:.0f}s..."
                     )
                     time.sleep(wait_seconds)
                     continue
+                if resp.status_code == 429:
+                    self._consecutive_rate_limits += 1
+                    logger.warning(f"[{self.name}] HTTP 429 en {url}")
+                    if self._is_rate_limited():
+                        logger.warning(
+                            f"[{self.name}] Límite de {self.max_consecutive_rate_limits} errores 429 "
+                            "consecutivos alcanzado; omitiendo peticiones restantes."
+                        )
+                    return None
                 logger.warning(f"[{self.name}] HTTP {resp.status_code} en {url}")
                 return None
             except httpx.HTTPError as e:

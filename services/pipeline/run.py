@@ -13,7 +13,9 @@ Flujo de ejecución en 3 etapas:
 
 import os
 import sys
+import time
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import List, Optional, Callable
 
@@ -103,6 +105,7 @@ def run_pipeline(
     repo: Optional[JobRepository] = None,
     on_progress: Optional[Callable[[str, float], None]] = None,
 ) -> dict:
+    pipeline_start = time.monotonic()
     logger.info("=== INICIANDO PIPELINE DE CAZADOR DE VACANTES (5 FUENTES) ===")
     db = repo or get_repository(backend=backend)
 
@@ -122,16 +125,46 @@ def run_pipeline(
     known_urls = db.get_known_urls()
 
     # ------------------------------------------------------------------------
-    # Etapa 1: Extracción, filtro de carrera (Sistemas/Software/Datos) y deduplicación
+    # Etapa 1: Extracción en paralelo, filtro de carrera y deduplicación
     # ------------------------------------------------------------------------
-    for idx, adapter in enumerate(adapters):
+    stage1_start = time.monotonic()
+    known_urls_snapshot = set(known_urls)
+
+    def _fetch_adapter(adapter):
+        adapter_start = time.monotonic()
+        logger.info(f"Ejecutando adapter: {adapter.name} (límite={limit_per_source})...")
+        try:
+            listings = adapter.fetch_listings(
+                limit=limit_per_source,
+                known_urls=set(known_urls_snapshot),
+            )
+            elapsed = time.monotonic() - adapter_start
+            logger.info(
+                f"[{adapter.name}] Extracción completada en {elapsed:.1f}s ({len(listings)} vacantes)"
+            )
+            return listings
+        except Exception:
+            elapsed = time.monotonic() - adapter_start
+            logger.exception(f"[{adapter.name}] Fallo inesperado en extracción tras {elapsed:.1f}s")
+            return []
+
+    if on_progress:
+        on_progress(f"Escaneando {len(adapters)} portales en paralelo...", 0.1)
+
+    if len(adapters) > 1:
+        with ThreadPoolExecutor(max_workers=len(adapters), thread_name_prefix="adapter") as pool:
+            extracted_by_adapter = list(pool.map(_fetch_adapter, adapters))
+    elif len(adapters) == 1:
+        extracted_by_adapter = [_fetch_adapter(adapters[0])]
+    else:
+        extracted_by_adapter = []
+
+    for idx, (adapter, listings) in enumerate(zip(adapters, extracted_by_adapter)):
         if on_progress:
             on_progress(
-                f"Escaneando {adapter.name} ({idx + 1}/{len(adapters)})...",
-                idx / max(len(adapters) + 1, 1),
+                f"Procesando {adapter.name} ({idx + 1}/{len(adapters)})...",
+                (idx + 1) / max(len(adapters) + 1, 1),
             )
-        logger.info(f"Ejecutando adapter: {adapter.name} (límite={limit_per_source})...")
-        listings = adapter.fetch_listings(limit=limit_per_source, known_urls=known_urls)
         total_extracted += len(listings)
         new_in_source = 0
         filtered_out_in_source = 0
@@ -165,8 +198,9 @@ def run_pipeline(
             "new": new_in_source,
         }
 
+    stage1_elapsed = time.monotonic() - stage1_start
     logger.info(
-        f"Extracción finalizada. Extraídas: {total_extracted} | "
+        f"Extracción finalizada en {stage1_elapsed:.1f}s. Extraídas: {total_extracted} | "
         f"Filtradas fuera de Sistemas/Software: {total_filtered_off_career} | "
         f"Nuevas únicas: {total_new}"
     )
@@ -174,6 +208,7 @@ def run_pipeline(
     # ------------------------------------------------------------------------
     # Etapa 2: Evaluación Híbrida (Pre-filtro + Gemini 4 Hydrogen con Circuit Breaker)
     # ------------------------------------------------------------------------
+    stage2_start = time.monotonic()
     matcher = JobMatcherAI()
     pending_jobs = db.get_pending_listings(limit=400)
     if on_progress:
@@ -187,6 +222,11 @@ def run_pipeline(
             f"{listing.title} ({listing.company}) [{listing.source.value}]"
         )
 
+    stage2_elapsed = time.monotonic() - stage2_start
+    logger.info(
+        f"Evaluación finalizada en {stage2_elapsed:.1f}s ({len(pending_jobs)} vacantes)."
+    )
+
     # ------------------------------------------------------------------------
     # Etapa 3: Consolidación de Ranking y Purga de Vacantes Expiradas (> 21 días)
     # ------------------------------------------------------------------------
@@ -198,6 +238,9 @@ def run_pipeline(
     if hasattr(db, "purge_expired_listings"):
         db.purge_expired_listings(max_age_days=21)
     db.checkpoint()
+
+    total_elapsed = time.monotonic() - pipeline_start
+    logger.info(f"=== PIPELINE COMPLETADO EN {total_elapsed:.1f}s ===")
 
     if on_progress:
         on_progress("¡Proceso completado!", 1.0)

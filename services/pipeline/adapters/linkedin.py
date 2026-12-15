@@ -7,6 +7,7 @@ Hacemos una búsqueda por cada modalidad para ETIQUETAR la modalidad de forma co
 en vez de adivinarla del texto.
 """
 import logging
+import time
 from typing import List, Dict
 
 from bs4 import BeautifulSoup
@@ -27,6 +28,10 @@ WORKPLACE_FILTERS = [("3", Modality.HIBRIDO), ("1", Modality.PRESENCIAL), ("2", 
 
 class LinkedInGuestAdapter(BaseJobAdapter):
     request_delay = 1.0  # LinkedIn es sensible al ritmo de peticiones
+    retry_delays = (2.0,)
+    max_consecutive_rate_limits = 3
+    max_search_seconds = 140.0
+    max_runtime_seconds = 210.0
 
     def __init__(self, keywords: List[str] | None = None):
         super().__init__(name="LinkedIn")
@@ -76,6 +81,8 @@ class LinkedInGuestAdapter(BaseJobAdapter):
     def fetch_listings(self, limit: int = 15, known_urls: set[str] | None = None) -> List[JobListing]:
         found: Dict[str, Dict] = {}
         skip_urls = set(known_urls or ())
+        start_ts = time.monotonic()
+        self._reset_rate_limit_state()
 
         def _collect_search(client, params: Dict, modality_val: Modality | None) -> int:
             resp = self._get(client, SEARCH_URL, params=params)
@@ -96,13 +103,27 @@ class LinkedInGuestAdapter(BaseJobAdapter):
 
         with self._client() as client:
             # 1) Búsquedas por palabra clave x modalidad (21 días / 3 semanas: f_TPR=r1814400)
-            for kw_idx, keyword in enumerate(self.keywords[:16]):
+            for kw_idx, keyword in enumerate(self.keywords[:12]):
+                if (
+                    len(found) >= limit
+                    or self._is_rate_limited()
+                    or self._budget_exceeded(start_ts, self.max_search_seconds)
+                ):
+                    break
                 for wt, modality in WORKPLACE_FILTERS:
-                    if len(found) >= limit:
+                    if (
+                        len(found) >= limit
+                        or self._is_rate_limited()
+                        or self._budget_exceeded(start_ts, self.max_search_seconds)
+                    ):
                         break
-                    starts = (0, 25) if kw_idx < 6 else (0,)
+                    starts = (0, 25) if kw_idx < 4 else (0,)
                     for start in starts:
-                        if len(found) >= limit:
+                        if (
+                            len(found) >= limit
+                            or self._is_rate_limited()
+                            or self._budget_exceeded(start_ts, self.max_search_seconds)
+                        ):
                             break
                         count = _collect_search(
                             client,
@@ -120,30 +141,32 @@ class LinkedInGuestAdapter(BaseJobAdapter):
                             break
 
             # 2) Pasada sin f_WT para capturar vacantes sin modalidad etiquetada en LinkedIn
-            for kw_idx, keyword in enumerate(self.keywords):
-                if len(found) >= limit:
+            for keyword in self.keywords[:16]:
+                if (
+                    len(found) >= limit
+                    or self._is_rate_limited()
+                    or self._budget_exceeded(start_ts, self.max_search_seconds)
+                ):
                     break
-                starts = (0, 25) if kw_idx < 6 else (0,)
-                for start in starts:
-                    if len(found) >= limit:
-                        break
-                    count = _collect_search(
-                        client,
-                        {
-                            "keywords": keyword,
-                            "location": SEARCH_LOCATION,
-                            "f_TPR": "r1814400",
-                            "sortBy": "DD",
-                            "start": start,
-                        },
-                        None,
-                    )
-                    if count < 10:
-                        break
+                count = _collect_search(
+                    client,
+                    {
+                        "keywords": keyword,
+                        "location": SEARCH_LOCATION,
+                        "f_TPR": "r1814400",
+                        "sortBy": "DD",
+                        "start": 0,
+                    },
+                    None,
+                )
+                if count == 0 and self._is_rate_limited():
+                    break
 
             # 3) Detalle de cada vacante
             listings: List[JobListing] = []
             for item in found.values():
+                if self._is_rate_limited() or self._budget_exceeded(start_ts, self.max_runtime_seconds):
+                    break
                 resp = self._get(client, DETAIL_URL.format(job_id=item["job_id"]))
                 description = self.parse_detail(resp.text) if resp else ""
                 if not description:
