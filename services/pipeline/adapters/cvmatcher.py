@@ -36,6 +36,16 @@ class CVMatcherAdapter(BaseJobAdapter):
             "practicante qa",
             "practicante preprofesional sistemas",
             "practicante preprofesional datos",
+            "practicante backend",
+            "practicante frontend",
+            "practicante full stack",
+            "practicante devops",
+            "practicante automatizacion",
+            "practicante redes",
+            "practicante soporte ti",
+            "practicante ingenieria de sistemas",
+            "practicante data analytics",
+            "practicante power bi",
         ]
         self.keywords = list(dict.fromkeys([k.strip() for k in (keywords or default_kw) if k and k.strip()]))
 

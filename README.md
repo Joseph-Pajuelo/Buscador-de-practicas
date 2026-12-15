@@ -7,7 +7,7 @@
 ![Vitest](https://img.shields.io/badge/Vitest-3-6E9F18?logo=vitest&logoColor=white)
 ![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)
 ![LangGraph](https://img.shields.io/badge/LangGraph-1.0%2B-1C3C3C?logo=langchain&logoColor=white)
-![Google Gemini](https://img.shields.io/badge/AI-Gemini%203.8%20Flash-4285F4?logo=google&logoColor=white)
+![Google Gemini](https://img.shields.io/badge/AI-Gemini%204%20Hydrogen-4285F4?logo=google&logoColor=white)
 ![Pydantic](https://img.shields.io/badge/Pydantic-V2-E92063?logo=pydantic&logoColor=white)
 ![Supabase](https://img.shields.io/badge/Supabase-PostgreSQL%20%2B%20RLS-3ECF8E?logo=supabase&logoColor=white)
 
@@ -26,7 +26,7 @@ Buscar prácticas preprofesionales en tecnología, datos y desarrollo de softwar
 **ChambaPulse** combina un **pipeline automatizado de datos e IA (Python)** con una **plataforma web moderna (Next.js 15 + Supabase)**:
 * **Extracción Multi-Portal:** 5 adaptadores especializados para portales peruanos (`Bumeran`, `LinkedIn Guest API`, `CompuTrabajo`, `Practicas.pe`, `CVMatcher`) con manejo de sesiones HTTPX, APIs REST internas y parseo SSR.
 * **Deduplicación Criptográfica & Normalización:** Hash `SHA-256(empresa_normalizada + título_normalizado)`, control de URLs conocidas, detección de clientes detrás de agencias de reclutamiento y clasificación geográfica por distritos de Lima.
-* **Evaluación Inteligente con LangGraph + Gemini:** Filtro determinista de relevancia TI/Sistemas + pre-filtro de 0 tokens para descartar egresados/ofertas trampa + inferencia con **Google Gemini (`gemini-3.8-flash`)** bajo esquemas estrictos **Pydantic V2** (Chain-of-Thought) y protección mediante **Circuit Breaker** con degradación heurística.
+* **Evaluación Inteligente con LangGraph + Gemini:** Filtro determinista de relevancia TI/Sistemas + pre-filtro de 0 tokens para descartar egresados/ofertas trampa + inferencia con **Google Gemini (`gemini-4-hydrogen`)** bajo esquemas estrictos **Pydantic V2** (Chain-of-Thought) y protección mediante **Circuit Breaker** con reintentos transitorios y degradación heurística.
 * **Vigencia Estricta de 21 Días (3 Semanas):** El radar web limita el catálogo a vacantes de los últimos 21 días (`24h`, `3d`, `7d`, `14d`, `21d`, más etiqueta y filtro **Nuevas de hoy**), mientras el pipeline purga automáticamente ofertas expiradas protegiendo aquellas con seguimiento CRM activo.
 * **Flujo CRM Reactivo y Reversible:** Las vacantes marcadas como **Postulado** o **Descartado** salen automáticamente de la pestaña **Activas**; las pestañas de seguimiento ordenan por orden de selección (`status_updated_at`), cuentan con acciones rápidas (**Regresar a Activas** / barra **Deshacer**), transiciones fluidas en tarjetas y tablero Kanban en `/pipeline`.
 * **Persistencia Cloud Segura:** PostgreSQL en **Supabase** con Row Level Security (RLS), búsqueda por texto completo en español (`to_tsvector('spanish', ...)`), perfiles personalizados y autenticación SSR (Email/Password + Google OAuth).
@@ -53,8 +53,8 @@ Buscador-de-practicas/
 │   └── pipeline/                    # Pipeline Python de Ingesta, Evaluación IA y Persistencia
 │       ├── run.py                   # Orquestador CLI (--limit, --backend auto|supabase|sqlite)
 │       ├── adapters/                # Conectores: bumeran, linkedin, computrabajo, practicas_pe, cvmatcher
-│       ├── ai/                      # Grafo LangGraph, Gemini 3.8 Flash CoT, Circuit Breaker y Prompts
-│       ├── config/                  # Perfil base del candidato y 20 keywords de búsqueda en Lima
+│       ├── ai/                      # Grafo LangGraph, Gemini 4 Hydrogen CoT, Circuit Breaker y Prompts
+│       ├── config/                  # Perfil base del candidato y 28 keywords de búsqueda en Lima
 │       ├── domain/                  # Modelos Pydantic V2, marcas/agencias, normalización y ranking
 │       ├── storage/                 # Patrón Repository: JobRepository, SqliteRepository, SupabaseRepository
 │       └── tests/                   # 6 suites de pruebas automatizadas con Pytest (41 tests)
@@ -65,7 +65,7 @@ Buscador-de-practicas/
 │   └── DEPLOYMENT.md                # Guía detallada de despliegue en producción (Supabase + Vercel + Actions)
 └── .github/
     └── workflows/
-        └── auto_scrape.yml          # Cron automático 2x/día (7:17 AM y 2:23 PM Perú) + workflow_dispatch
+        └── auto_scrape.yml          # Cron automático 3x/día (7:17 AM, 12:23 PM y 5:41 PM Perú) + workflow_dispatch
 ```
 
 ### Diagrama de Flujo del Sistema
@@ -85,7 +85,7 @@ flowchart TD
         Dedup["Relevancia TI + Deduplicador SHA-256\n+ Normalizador Lima & Marcas"]
         PreFilter["Pre-Filtro Determinista\n(0 tokens - Descarte de Egresados)"]
         CB["LangGraph + Circuit Breaker"]
-        Gemini["Google Gemini 3.8 Flash\n(Chain-of-Thought + Pydantic V2)"]
+        Gemini["Google Gemini 4 Hydrogen\n(Chain-of-Thought + Pydantic V2)"]
         Repo["SupabaseRepository\n+ Purga > 21 días"]
     end
 
@@ -152,7 +152,7 @@ Ejecuta en orden cronológico las 7 migraciones SQL ubicadas en [`supabase/migra
 ### Paso 3: Ejecutar el Pipeline de Extracción (Python)
 ```bash
 pip install -r services/pipeline/requirements.txt
-python services/pipeline/run.py --limit 40 --backend supabase
+python services/pipeline/run.py --limit 80 --backend supabase
 ```
 *(Si omites `--backend` y no hay credenciales de Supabase configuradas, `--backend auto` utiliza SQLite local automáticamente para pruebas).*
 
@@ -177,9 +177,9 @@ python -m pytest services/pipeline/tests -v
 ### Pruebas del Frontend Web (Next.js / Vitest & TypeScript)
 ```bash
 cd apps/web
-npm run test         # 10 archivos / 223 pruebas unitarias y de componentes (Vitest)
+npm run test         # Pruebas unitarias y de componentes (Vitest)
 npm run typecheck    # Verificación estricta de tipos TypeScript (tsc --noEmit)
-npm run lint         # Verificación de reglas ESLint (next lint)
+npm run lint         # Verificación de reglas ESLint (eslint src)
 npm run build        # Compilación de producción Next.js
 ```
 
@@ -187,9 +187,10 @@ npm run build        # Compilación de producción Next.js
 
 ## ⚙️ 5. Automatización en la Nube (GitHub Actions)
 
-El workflow [`.github/workflows/auto_scrape.yml`](.github/workflows/auto_scrape.yml) se ejecuta automáticamente dos veces al día:
+El workflow [`.github/workflows/auto_scrape.yml`](.github/workflows/auto_scrape.yml) se ejecuta automáticamente tres veces al día:
 - **07:17 AM Hora Perú (`12:17 UTC`)**
-- **02:23 PM Hora Perú (`19:23 UTC`)**
+- **12:23 PM Hora Perú (`17:23 UTC`)**
+- **05:41 PM Hora Perú (`22:41 UTC`)**
 - Ejecución manual bajo demanda desde **Actions > Run workflow** en GitHub (`workflow_dispatch`).
 
 El workflow valida la presencia de secrets (`SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, y `GEMINI_API_KEY` opcional con fallback heurístico) y sincroniza las vacantes directamente con Supabase vía HTTPS manteniendo limpio el historial Git.

@@ -1,4 +1,5 @@
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 import pytest
 
@@ -208,7 +209,9 @@ def test_supabase_repository_get_all_evaluated_jobs_scoped_to_null_profile():
     evaluations_table = MagicMock()
 
     mock_client.table.return_value = evaluations_table
-    evaluations_table.select.return_value.is_.return_value.order.return_value.execute.return_value = MagicMock(data=[])
+    (
+        evaluations_table.select.return_value.is_.return_value.order.return_value.range.return_value.execute.return_value
+    ) = MagicMock(data=[])
 
     repo = SupabaseRepository(client=mock_client)
     repo.get_all_evaluated_jobs()
@@ -271,8 +274,6 @@ def test_supabase_get_known_urls_paginates_past_1000():
 
 
 def test_supabase_purge_expired_listings_respects_21d_and_protected_ids():
-    from datetime import timedelta, timezone
-
     mock_client = MagicMock()
     now_pe = datetime.now(timezone(timedelta(hours=-5)))
     recent_date = (now_pe - timedelta(days=5)).strftime("%Y-%m-%d")
@@ -280,12 +281,12 @@ def test_supabase_purge_expired_listings_respects_21d_and_protected_ids():
     old_created = f"{old_date}T12:00:00Z"
 
     states_table = MagicMock()
-    states_table.select.return_value.execute.return_value = MagicMock(
+    states_table.select.return_value.range.return_value.execute.return_value = MagicMock(
         data=[{"listing_id": 2}]
     )
 
     listings_table = MagicMock()
-    listings_table.select.return_value.execute.return_value = MagicMock(
+    listings_table.select.return_value.range.return_value.execute.return_value = MagicMock(
         data=[
             {"id": 1, "published_date": recent_date, "created_at": None},
             {"id": 2, "published_date": old_date, "created_at": None},  # protected by CRM state
@@ -310,3 +311,106 @@ def test_supabase_purge_expired_listings_respects_21d_and_protected_ids():
     purged = repo.purge_expired_listings(max_age_days=21)
     assert purged == 2
     listings_table.delete.return_value.in_.assert_called_once_with("id", [3, 4])
+
+
+def test_supabase_repository_retries_transient_522_error(monkeypatch):
+    monkeypatch.setattr("storage.supabase_repo.time.sleep", lambda _: None)
+
+    mock_client = MagicMock()
+    listings_table = MagicMock()
+
+    select_query = MagicMock()
+    select_query.eq.return_value.execute.side_effect = [
+        RuntimeError("Request failed with status 522: Connection timed out"),
+        RuntimeError("Request failed with status 522: Connection timed out"),
+        SimpleNamespace(data=[]),
+    ]
+    listings_table.select.return_value = select_query
+
+    upsert_query = MagicMock()
+    upsert_query.execute.return_value = SimpleNamespace(data=[{"id": 77}])
+    listings_table.upsert.return_value = upsert_query
+
+    mock_client.table.return_value = listings_table
+
+    repo = SupabaseRepository(client=mock_client)
+    listing = JobListing(
+        source=JobSource.BUMERAN,
+        title="Practicante de Sistemas",
+        company="BCP",
+        url="https://bumeran.com.pe/job/77",
+        raw_description="Estudiante de Sistemas con Python y SQL.",
+        published_at="2026-12-10",
+    )
+
+    row_id, is_new = repo.insert_listing(listing)
+    assert row_id == 77
+    assert is_new is True
+    assert select_query.eq.return_value.execute.call_count == 3
+
+
+def test_supabase_repository_does_not_retry_non_transient_error(monkeypatch):
+    monkeypatch.setattr("storage.supabase_repo.time.sleep", lambda _: None)
+
+    mock_client = MagicMock()
+    listings_table = MagicMock()
+    select_query = MagicMock()
+    select_query.eq.return_value.execute.side_effect = ValueError("invalid payload syntax")
+    listings_table.select.return_value = select_query
+    mock_client.table.return_value = listings_table
+
+    repo = SupabaseRepository(client=mock_client)
+    listing = JobListing(
+        source=JobSource.BUMERAN,
+        title="Practicante de Sistemas",
+        company="BCP",
+        url="https://bumeran.com.pe/job/78",
+        raw_description="Estudiante de Sistemas con Python y SQL.",
+        published_at="2026-12-10",
+    )
+
+    with pytest.raises(ValueError, match="invalid payload syntax"):
+        repo.insert_listing(listing)
+    assert select_query.eq.return_value.execute.call_count == 1
+
+
+def test_supabase_purge_expired_listings_paginates_past_1000():
+    mock_client = MagicMock()
+    now_pe = datetime.now(timezone(timedelta(hours=-5)))
+    recent_date = (now_pe - timedelta(days=3)).strftime("%Y-%m-%d")
+    old_date = (now_pe - timedelta(days=30)).strftime("%Y-%m-%d")
+
+    states_table = MagicMock()
+    states_table.select.return_value.range.return_value.execute.return_value = SimpleNamespace(data=[])
+
+    page1 = [{"id": i, "published_date": recent_date, "created_at": None} for i in range(1, 1001)]
+    page2 = [
+        {"id": 1001, "published_date": old_date, "created_at": None},
+        {"id": 1002, "published_date": old_date, "created_at": None},
+    ]
+
+    listings_table = MagicMock()
+    range_mock_1 = MagicMock()
+    range_mock_1.execute.return_value = SimpleNamespace(data=page1)
+    range_mock_2 = MagicMock()
+    range_mock_2.execute.return_value = SimpleNamespace(data=page2)
+    listings_table.select.return_value.range.side_effect = [range_mock_1, range_mock_2]
+
+    delete_in_mock = MagicMock()
+    delete_in_mock.execute.return_value = SimpleNamespace(data=[])
+    listings_table.delete.return_value.in_.return_value = delete_in_mock
+
+    def table_router(table_name):
+        if table_name == "user_job_states":
+            return states_table
+        if table_name == "job_listings":
+            return listings_table
+        return MagicMock()
+
+    mock_client.table.side_effect = table_router
+
+    repo = SupabaseRepository(client=mock_client)
+    purged = repo.purge_expired_listings(max_age_days=21)
+    assert purged == 2
+    assert listings_table.select.return_value.range.call_count == 2
+    listings_table.delete.return_value.in_.assert_called_once_with("id", [1001, 1002])

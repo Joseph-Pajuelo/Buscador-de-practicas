@@ -34,6 +34,16 @@ _NON_IT_PRACTICE_TITLE_RE = re.compile(
     r")\b"
 )
 
+NON_LIMA_REGIONS_RE = re.compile(
+    r"\b("
+    r"arequipa|trujillo|cusco|cuzco|piura|chiclayo|lambayeque|la\s+libertad|"
+    r"ica|huancayo|junin|tacna|cajamarca|puno|juliaca|loreto|iquitos|"
+    r"ancash|chimbote|huaraz|ucayali|pucallpa|tarapoto|tumbes|moquegua|"
+    r"ayacucho|huanuco|apurimac|abancay|pasco|madre\s+de\s+dios|amazonas|"
+    r"huancavelica|moyobamba"
+    r")\b"
+)
+
 
 def detect_modality(text: str) -> Modality:
     """Detecta modalidad a partir de texto libre (heurística compartida por todos los adapters)."""
@@ -45,6 +55,42 @@ def detect_modality(text: str) -> Modality:
     if "presencial" in lower:
         return Modality.PRESENCIAL
     return Modality.DESCONOCIDO
+
+
+def is_lima_or_remote_location(
+    location: Optional[str],
+    modality: Optional[Modality] = None,
+    title: Optional[str] = None,
+) -> bool:
+    """Retorna True si la oferta es Remoto o pertenece a Lima/Callao; descarta provincias presenciales."""
+    from domain.normalization import _find_district_in_text, normalize_text
+
+    if modality == Modality.REMOTO:
+        return True
+
+    norm_loc = normalize_text(location)
+    norm_title = normalize_text(title)
+    if any(k in norm_loc or k in norm_title for k in ("remoto", "teletrabajo", "home office")):
+        return True
+
+    if "lima" in norm_loc or "callao" in norm_loc:
+        return True
+
+    if _find_district_in_text(norm_loc, allow_acronyms=False):
+        return True
+
+    if NON_LIMA_REGIONS_RE.search(norm_loc):
+        return False
+
+    generic_loc = (
+        not norm_loc
+        or norm_loc in {"peru", "no especificado"}
+        or not any(ch.isalpha() for ch in norm_loc)
+    )
+    if generic_loc and NON_LIMA_REGIONS_RE.search(norm_title):
+        return False
+
+    return True
 
 
 def parse_relative_es_date(text: Optional[str], now: Optional[datetime] = None) -> Optional[str]:
@@ -162,6 +208,7 @@ class BaseJobAdapter(ABC):
     """
     #: Pausa entre peticiones al mismo sitio (scraping cortés)
     request_delay: float = 0.6
+    retry_delays: tuple[float, ...] = (2.0, 5.0)
 
     def __init__(self, name: str):
         self.name = name
@@ -179,17 +226,38 @@ class BaseJobAdapter(ABC):
         return httpx.Client(headers=self.default_headers, timeout=15.0, follow_redirects=True)
 
     def _get(self, client: httpx.Client, url: str, **kwargs) -> httpx.Response | None:
-        """GET con pausa cortés; retorna None ante error de red o estado != 200."""
-        try:
-            time.sleep(self.request_delay)
-            resp = client.get(url, **kwargs)
-            if resp.status_code != 200:
+        """GET con pausa cortés y reintentos ante errores transitorios (429/5xx/red)."""
+        transient_codes = {429, 500, 502, 503, 504}
+        max_attempts = len(self.retry_delays) + 1
+        for attempt in range(max_attempts):
+            try:
+                time.sleep(self.request_delay)
+                resp = client.get(url, **kwargs)
+                if resp.status_code == 200:
+                    return resp
+                if resp.status_code in transient_codes and attempt + 1 < max_attempts:
+                    retry_after_raw = resp.headers.get("Retry-After")
+                    wait_seconds = self.retry_delays[attempt]
+                    if retry_after_raw and retry_after_raw.strip().isdigit():
+                        wait_seconds = min(10.0, max(1.0, float(retry_after_raw.strip())))
+                    logger.warning(
+                        f"[{self.name}] HTTP {resp.status_code} en {url}, reintentando en {wait_seconds:.0f}s..."
+                    )
+                    time.sleep(wait_seconds)
+                    continue
                 logger.warning(f"[{self.name}] HTTP {resp.status_code} en {url}")
                 return None
-            return resp
-        except httpx.HTTPError as e:
-            logger.warning(f"[{self.name}] Error de red en {url}: {e}")
-            return None
+            except httpx.HTTPError as e:
+                if attempt + 1 < max_attempts:
+                    wait_seconds = self.retry_delays[attempt]
+                    logger.warning(
+                        f"[{self.name}] Error de red en {url} ({e}), reintentando en {wait_seconds:.0f}s..."
+                    )
+                    time.sleep(wait_seconds)
+                    continue
+                logger.warning(f"[{self.name}] Error de red en {url}: {e}")
+                return None
+        return None
 
     @abstractmethod
     def fetch_listings(self, limit: int = 15, known_urls: set[str] | None = None) -> List[JobListing]:

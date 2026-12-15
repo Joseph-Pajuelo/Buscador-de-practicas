@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { JobDetailDrawer } from '../src/components/jobs/JobDetailDrawer';
@@ -273,6 +273,15 @@ describe('JobDetailDrawer & JobsWorkspace Integration', () => {
   });
 
   describe('2. JobsWorkspace Component Integration & Layout', () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-11-13T12:00:00Z'));
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
     it('renders full AppShell layout with 296px sticky FilterSidebar and 1fr feed', () => {
       const html = renderToStaticMarkup(
         <JobsWorkspace

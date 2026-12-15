@@ -91,7 +91,7 @@ class ComputrabajoAdapter(BaseJobAdapter):
                 if len(found) >= limit:
                     break
                 url = f"{BASE_URL}/trabajo-de-{_slugify(keyword)}-en-lima"
-                pages = (1, 2) if idx < 10 else (1,)
+                pages = (1, 2, 3) if idx < 12 else (1, 2)
                 for page in pages:
                     if len(found) >= limit:
                         break
@@ -101,16 +101,18 @@ class ComputrabajoAdapter(BaseJobAdapter):
                     items = self.parse_search_results(resp.text)
                     if not items:
                         break
+                    any_within_age = False
                     for item in items:
                         if item["url"] in skip_urls:
                             continue
                         if not is_within_max_age_days(item.get("published_at"), max_days=21):
                             continue
+                        any_within_age = True
                         if should_skip_candidate_title(item["title"]):
                             continue
                         if item["offer_id"] not in found and len(found) < limit:
                             found[item["offer_id"]] = item
-                    if len(items) < 15:
+                    if len(items) < 15 or not any_within_age:
                         break
 
             listings: List[JobListing] = []

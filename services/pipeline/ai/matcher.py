@@ -2,6 +2,7 @@ import os
 import json
 import logging
 import re
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Dict, Any, List
@@ -19,7 +20,7 @@ logger = logging.getLogger(__name__)
 ENV_PATH = Path(__file__).resolve().parent.parent / ".env"
 
 # Un razonamiento Chain-of-Thought completo requiere un margen de tiempo controlado.
-LLM_TIMEOUT_SECONDS = 18.0
+LLM_TIMEOUT_SECONDS = 35.0
 _LLM_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="gemini-cot")
 
 
@@ -46,23 +47,28 @@ class JobMatcherAI:
     """
     Motor híbrido de evaluación de vacantes:
     1. Pre-filtrado heurístico (0 tokens para puestos de egresados/seniors u ofertas trampa).
-    2. Inferencia estructurada con Google Gemini API (gemini-3.8-flash + Pydantic JSON Schema).
-    3. Patrón Circuit Breaker: si la red o cuota de la API falla, abre el circuito para evaluar
-       instantáneamente el resto del lote mediante reglas deterministas sin detener el pipeline.
+    2. Inferencia estructurada con Google Gemini API (gemini-4-hydrogen + Pydantic JSON Schema).
+    3. Patrón Circuit Breaker: reintenta errores transitorios antes de contar fallos consecutivos;
+       tras CIRCUIT_BREAKER_THRESHOLD fallos seguidos (o un error fatal de API key/modelo),
+       degrada el resto del lote al motor heurístico sin detener el pipeline.
     """
-    MODEL_ID = "gemini-3.8-flash"
+    MODEL_ID = "gemini-4-hydrogen"
+    LLM_MIN_CALL_INTERVAL_SECONDS = 0.6
+    LLM_RETRY_DELAYS = (2.0, 5.0)
+    CIRCUIT_BREAKER_THRESHOLD = 3
 
     def __init__(self, api_key: str | None = None):
         self.api_key = resolve_gemini_api_key(api_key)
         self.client = None
         self._circuit_open = False
+        self._consecutive_failures = 0
+        self._last_llm_call_ts = 0.0
         if self.api_key:
             try:
                 from google import genai
-                from google.genai import types
                 self.client = genai.Client(
                     api_key=self.api_key,
-                    http_options=types.HttpOptions(timeout=int(LLM_TIMEOUT_SECONDS * 1000) + 2000),
+                    http_options={"timeout": int(LLM_TIMEOUT_SECONDS * 1000) + 5000},
                 )
                 logger.info(f"Cliente Gemini ({self.MODEL_ID}) inicializado exitosamente.")
             except Exception as e:
@@ -72,6 +78,49 @@ class JobMatcherAI:
     def llm_available(self) -> bool:
         return bool(self.client) and not self._circuit_open
 
+    @staticmethod
+    def _is_fatal_llm_error(exc: Exception) -> bool:
+        code = str(getattr(exc, "code", "") or "").lower()
+        msg = f"{code} {str(exc).lower()}"
+        return any(
+            marker in msg
+            for marker in (
+                "401",
+                "403",
+                "404",
+                "api_key_invalid",
+                "api key not valid",
+                "permission_denied",
+                "invalid api key",
+                "model not found",
+            )
+        )
+
+    @staticmethod
+    def _is_transient_llm_error(exc: Exception) -> bool:
+        if isinstance(exc, (TimeoutError, ConnectionError, OSError)):
+            return True
+        code = str(getattr(exc, "code", "") or "").lower()
+        msg = f"{code} {str(exc).lower()}"
+        return any(
+            marker in msg
+            for marker in (
+                "408",
+                "429",
+                "500",
+                "502",
+                "503",
+                "504",
+                "resource_exhausted",
+                "rate limit",
+                "unavailable",
+                "deadline_exceeded",
+                "overloaded",
+                "timeout",
+                "timed out",
+            )
+        )
+
     def open_circuit(self, reason: str):
         """Abre el Circuit Breaker ante fallos de red/cuota para degradar al motor heurístico."""
         if not self._circuit_open:
@@ -79,6 +128,23 @@ class JobMatcherAI:
                 f"Circuit Breaker abierto ({reason}). El resto del lote usará el motor heurístico."
             )
         self._circuit_open = True
+
+    def record_llm_success(self) -> None:
+        self._consecutive_failures = 0
+
+    def record_llm_failure(self, exc: Exception) -> None:
+        detail = f"{type(exc).__name__}: {str(exc)[:240]}"
+        if self._is_fatal_llm_error(exc):
+            logger.warning(f"[Gemini] Error fatal en evaluación LLM: {detail}")
+            self.open_circuit(detail)
+            return
+
+        self._consecutive_failures += 1
+        logger.warning(
+            f"[Gemini] Fallo LLM ({self._consecutive_failures}/{self.CIRCUIT_BREAKER_THRESHOLD}): {detail}"
+        )
+        if self._consecutive_failures >= self.CIRCUIT_BREAKER_THRESHOLD:
+            self.open_circuit(detail)
 
     def evaluate(self, listing: JobListing, candidate_profile: Dict[str, Any]) -> JobEvaluation:
         """
@@ -90,9 +156,39 @@ class JobMatcherAI:
         return evaluate_with_graph(self, listing, candidate_profile)
 
     def assess_with_gemini(self, listing: JobListing, candidate_profile: Dict[str, Any]) -> LLMJobAssessment:
-        """Llama a Gemini con salida estructurada (CoT primero) bajo un timeout duro."""
-        future = _LLM_EXECUTOR.submit(self._call_gemini, listing, candidate_profile)
-        return future.result(timeout=LLM_TIMEOUT_SECONDS)
+        """Llama a Gemini con salida estructurada (CoT primero), pacing cortés y reintentos transitorios."""
+        json_retries_used = 0
+        max_attempts = len(self.LLM_RETRY_DELAYS) + 1
+        for attempt in range(max_attempts):
+            elapsed = time.monotonic() - self._last_llm_call_ts
+            if self._last_llm_call_ts > 0 and elapsed < self.LLM_MIN_CALL_INTERVAL_SECONDS:
+                time.sleep(self.LLM_MIN_CALL_INTERVAL_SECONDS - elapsed)
+            self._last_llm_call_ts = time.monotonic()
+
+            try:
+                future = _LLM_EXECUTOR.submit(self._call_gemini, listing, candidate_profile)
+                return future.result(timeout=LLM_TIMEOUT_SECONDS)
+            except Exception as exc:
+                if self._is_fatal_llm_error(exc):
+                    raise
+                is_json_err = isinstance(exc, ValueError) and not self._is_transient_llm_error(exc)
+                if is_json_err:
+                    if json_retries_used < 1 and attempt + 1 < max_attempts:
+                        json_retries_used += 1
+                        logger.warning(f"[Gemini] Salida JSON inválida, reintentando ({attempt + 1})...")
+                        time.sleep(self.LLM_RETRY_DELAYS[attempt])
+                        continue
+                    raise
+                if self._is_transient_llm_error(exc) and attempt + 1 < max_attempts:
+                    delay = self.LLM_RETRY_DELAYS[attempt]
+                    logger.warning(
+                        f"[Gemini] Error transitorio ({type(exc).__name__}), reintentando en {delay:.0f}s..."
+                    )
+                    time.sleep(delay)
+                    continue
+                raise
+
+        raise RuntimeError("Unreachable Gemini retry state")
 
     def _call_gemini(self, listing: JobListing, candidate_profile: Dict[str, Any]) -> LLMJobAssessment:
         prompt = build_matching_prompt(
@@ -103,12 +199,16 @@ class JobMatcherAI:
             model=self.MODEL_ID,
             input=prompt,
             system_instruction=SYSTEM_EVALUATION_PROMPT,
+            generation_config={"thinking_level": "low"},
             response_format={
                 "type": "text",
                 "mime_type": "application/json",
                 "schema": LLMJobAssessment.model_json_schema(),
             },
+            store=False,
         )
+        if not interaction.output_text:
+            raise ValueError("Gemini returned empty output_text")
         return LLMJobAssessment.model_validate_json(interaction.output_text)
 
     # ========================================================================

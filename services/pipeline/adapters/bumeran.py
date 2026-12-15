@@ -19,6 +19,7 @@ from domain.models import JobListing
 from .base import (
     BaseJobAdapter,
     detect_modality,
+    is_lima_or_remote_location,
     is_within_max_age_days,
     should_skip_candidate_title,
 )
@@ -106,18 +107,39 @@ class BumeranAdapter(BaseJobAdapter):
             for query in self.keywords:
                 if len(listings) >= limit:
                     break
-                for page in (0, 1):
+                for page in (0, 1, 2):
                     if len(listings) >= limit:
                         break
                     try:
-                        time.sleep(self.request_delay)
-                        resp = client.post(
-                            API_URL,
-                            params={"pageSize": 30, "page": page, "sort": "RECIENTES"},
-                            json={"query": query},
-                        )
-                        if resp.status_code != 200:
-                            logger.warning(f"[Bumeran] HTTP {resp.status_code} para query '{query}' (p={page})")
+                        resp = None
+                        retry_delays = (2.0, 5.0)
+                        for attempt in range(len(retry_delays) + 1):
+                            time.sleep(self.request_delay)
+                            try:
+                                cand = client.post(
+                                    API_URL,
+                                    params={"pageSize": 30, "page": page, "sort": "RECIENTES"},
+                                    json={"query": query},
+                                )
+                            except httpx.HTTPError as net_err:
+                                if attempt < len(retry_delays):
+                                    logger.warning(
+                                        f"[Bumeran] Error de red '{query}' (p={page}): {net_err}, reintentando..."
+                                    )
+                                    time.sleep(retry_delays[attempt])
+                                    continue
+                                raise
+                            if cand.status_code in {429, 500, 502, 503, 504} and attempt < len(retry_delays):
+                                logger.warning(
+                                    f"[Bumeran] HTTP {cand.status_code} para query '{query}' (p={page}), reintentando..."
+                                )
+                                time.sleep(retry_delays[attempt])
+                                continue
+                            resp = cand
+                            break
+                        if resp is None or resp.status_code != 200:
+                            code = resp.status_code if resp is not None else "N/A"
+                            logger.warning(f"[Bumeran] HTTP {code} para query '{query}' (p={page})")
                             break
                         payload = resp.json()
                         items = payload.get("content") or []
@@ -133,6 +155,10 @@ class BumeranAdapter(BaseJobAdapter):
                                 continue
                             seen_urls.add(parsed["url"])
                             if should_skip_candidate_title(parsed["title"]):
+                                continue
+                            if not is_lima_or_remote_location(
+                                parsed["location"], parsed["modality"], parsed["title"]
+                            ):
                                 continue
                             listing = JobListing(
                                 source=JobSource.BUMERAN,

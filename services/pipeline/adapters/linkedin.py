@@ -14,7 +14,7 @@ from bs4 import BeautifulSoup
 from config.search import SEARCH_KEYWORDS, SEARCH_LOCATION
 from domain.enums import JobSource, Modality
 from domain.models import JobListing
-from .base import BaseJobAdapter, is_within_max_age_days, should_skip_candidate_title
+from .base import BaseJobAdapter, detect_modality, is_within_max_age_days, should_skip_candidate_title
 
 logger = logging.getLogger(__name__)
 
@@ -76,9 +76,27 @@ class LinkedInGuestAdapter(BaseJobAdapter):
     def fetch_listings(self, limit: int = 15, known_urls: set[str] | None = None) -> List[JobListing]:
         found: Dict[str, Dict] = {}
         skip_urls = set(known_urls or ())
+
+        def _collect_search(client, params: Dict, modality_val: Modality | None) -> int:
+            resp = self._get(client, SEARCH_URL, params=params)
+            if resp is None:
+                return 0
+            parsed_items = self.parse_search_results(resp.text)
+            for item in parsed_items:
+                if item["url"] in skip_urls:
+                    continue
+                if not is_within_max_age_days(item.get("published_at"), max_days=21):
+                    continue
+                if should_skip_candidate_title(item["title"]):
+                    continue
+                if item["job_id"] not in found and len(found) < limit:
+                    item["modality"] = modality_val
+                    found[item["job_id"]] = item
+            return len(parsed_items)
+
         with self._client() as client:
-            # 1) Búsquedas por palabra clave x modalidad (máximo 14 días / 2 semanas: f_TPR=r1209600)
-            for kw_idx, keyword in enumerate(self.keywords):
+            # 1) Búsquedas por palabra clave x modalidad (21 días / 3 semanas: f_TPR=r1814400)
+            for kw_idx, keyword in enumerate(self.keywords[:16]):
                 for wt, modality in WORKPLACE_FILTERS:
                     if len(found) >= limit:
                         break
@@ -86,46 +104,58 @@ class LinkedInGuestAdapter(BaseJobAdapter):
                     for start in starts:
                         if len(found) >= limit:
                             break
-                        resp = self._get(client, SEARCH_URL, params={
-                            "keywords": keyword,
-                            "location": SEARCH_LOCATION,
-                            "f_WT": wt,
-                            "f_TPR": "r1209600",  # Filtro oficial LinkedIn: últimas 2 semanas (14 días en segundos)
-                            "sortBy": "DD",
-                            "start": start,
-                        })
-                        if resp is None:
-                            break
-                        parsed_items = self.parse_search_results(resp.text)
-                        if not parsed_items:
-                            break
-                        for item in parsed_items:
-                            if item["url"] in skip_urls:
-                                continue
-                            if not is_within_max_age_days(item.get("published_at"), max_days=21):
-                                continue
-                            if should_skip_candidate_title(item["title"]):
-                                continue
-                            if item["job_id"] not in found and len(found) < limit:
-                                item["modality"] = modality
-                                found[item["job_id"]] = item
-                        if len(parsed_items) < 10:
+                        count = _collect_search(
+                            client,
+                            {
+                                "keywords": keyword,
+                                "location": SEARCH_LOCATION,
+                                "f_WT": wt,
+                                "f_TPR": "r1814400",  # Filtro oficial LinkedIn: últimas 3 semanas (21 días)
+                                "sortBy": "DD",
+                                "start": start,
+                            },
+                            modality,
+                        )
+                        if count < 10:
                             break
 
-            # 2) Detalle de cada vacante
+            # 2) Pasada sin f_WT para capturar vacantes sin modalidad etiquetada en LinkedIn
+            for kw_idx, keyword in enumerate(self.keywords):
+                if len(found) >= limit:
+                    break
+                starts = (0, 25) if kw_idx < 6 else (0,)
+                for start in starts:
+                    if len(found) >= limit:
+                        break
+                    count = _collect_search(
+                        client,
+                        {
+                            "keywords": keyword,
+                            "location": SEARCH_LOCATION,
+                            "f_TPR": "r1814400",
+                            "sortBy": "DD",
+                            "start": start,
+                        },
+                        None,
+                    )
+                    if count < 10:
+                        break
+
+            # 3) Detalle de cada vacante
             listings: List[JobListing] = []
             for item in found.values():
                 resp = self._get(client, DETAIL_URL.format(job_id=item["job_id"]))
                 description = self.parse_detail(resp.text) if resp else ""
                 if not description:
                     description = f"{item['title']} en {item['company']} ({item['location']}). Descripción no disponible."
+                resolved_modality = item["modality"] or detect_modality(description)
                 try:
                     listing = JobListing(
                         source=JobSource.LINKEDIN,
                         title=item["title"],
                         company=item["company"],
                         location=item["location"],
-                        modality=item["modality"],
+                        modality=resolved_modality,
                         url=item["url"] or f"https://www.linkedin.com/jobs/view/{item['job_id']}",
                         raw_description=description[:4000],
                         published_at=item["published_at"],

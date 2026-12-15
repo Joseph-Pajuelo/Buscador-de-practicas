@@ -248,3 +248,87 @@ def test_candidate_pre_filter_and_relative_dates():
     assert rel_media is False
     assert reason_media == "marketing_or_media_role"
 
+
+def test_job_matcher_model_retries_and_circuit_breaker(monkeypatch):
+    import json
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    monkeypatch.setattr("ai.matcher.time.sleep", lambda _: None)
+    assert JobMatcherAI.MODEL_ID == "gemini-4-hydrogen"
+    assert JobMatcherAI.CIRCUIT_BREAKER_THRESHOLD == 3
+
+    valid_json = json.dumps(
+        {
+            "reasoning": {
+                "academic_eligibility": "Estudiante de 8vo ciclo cumple el requisito preprofesional.",
+                "experience_requirements": "No exige experiencia previa.",
+                "tech_stack_overlap": "Coincide en Python, SQL y Power BI.",
+                "gaps_and_risks": "Sin brechas críticas.",
+                "score_rationale": "Muy alta afinidad técnica.",
+            },
+            "is_pre_professional": True,
+            "is_unrealistic_or_smoke": False,
+            "technical_match_score": 0.9,
+            "matching_skills": ["Python", "SQL"],
+            "missing_skills": [],
+            "verdict_summary": "Excelente oportunidad preprofesional.",
+        }
+    )
+
+    matcher = JobMatcherAI(api_key=None)
+    fake_client = MagicMock()
+    fake_client.interactions.create.side_effect = [
+        RuntimeError("503 Service Unavailable"),
+        SimpleNamespace(output_text=valid_json),
+    ]
+    matcher.client = fake_client
+
+    listing = JobListing(
+        source=JobSource.BUMERAN,
+        title="Practicante Pre Profesional de Datos & IA",
+        company="BCP",
+        location="San Isidro, Lima",
+        modality=Modality.HIBRIDO,
+        url="https://bumeran.com.pe/empleos/9001.html",
+        raw_description="Estudiante de 8vo ciclo de Ingeniería de Sistemas. Python, SQL, Power BI.",
+    )
+
+    ev = matcher.evaluate(listing, CANDIDATE_PROFILE)
+    assert ev.engine == "gemini-cot"
+    assert ev.is_pre_professional is True
+    assert matcher._circuit_open is False
+    assert matcher._consecutive_failures == 0
+    assert fake_client.interactions.create.call_count == 2
+
+    call_kwargs = fake_client.interactions.create.call_args.kwargs
+    assert call_kwargs["model"] == "gemini-4-hydrogen"
+    assert call_kwargs["generation_config"] == {"thinking_level": "low"}
+    assert call_kwargs["store"] is False
+
+    # Circuit breaker opens only after 3 consecutive non-fatal failures
+    matcher.record_llm_failure(RuntimeError("503 Service Unavailable"))
+    assert matcher._circuit_open is False
+    matcher.record_llm_failure(RuntimeError("503 Service Unavailable"))
+    assert matcher._circuit_open is False
+    matcher.record_llm_failure(RuntimeError("503 Service Unavailable"))
+    assert matcher._circuit_open is True
+
+    # Fatal auth/model errors open circuit immediately
+    matcher_fatal = JobMatcherAI(api_key=None)
+    matcher_fatal.client = MagicMock()
+    matcher_fatal.record_llm_failure(RuntimeError("401 API_KEY_INVALID"))
+    assert matcher_fatal._circuit_open is True
+
+
+def test_is_lima_or_remote_location():
+    from adapters.base import is_lima_or_remote_location
+
+    assert is_lima_or_remote_location("San Isidro, Lima", Modality.PRESENCIAL) is True
+    assert is_lima_or_remote_location("San Martín de Porres, Lima", Modality.PRESENCIAL) is True
+    assert is_lima_or_remote_location("Arequipa", Modality.REMOTO) is True
+    assert is_lima_or_remote_location("Arequipa", Modality.PRESENCIAL) is False
+    assert is_lima_or_remote_location("Trujillo, La Libertad", Modality.HIBRIDO) is False
+    assert is_lima_or_remote_location("4,3", Modality.PRESENCIAL, "Practicante de Sistemas - Cusco") is False
+    assert is_lima_or_remote_location("4,3", Modality.PRESENCIAL, "Practicante de Sistemas") is True
+

@@ -67,9 +67,10 @@ def build_evaluation_graph(matcher: "JobMatcherAI"):
     def cot_reasoning(state: EvaluationState) -> EvaluationState:
         try:
             assessment = matcher.assess_with_gemini(state["listing"], state["profile"])
+            matcher.record_llm_success()
             return {"llm_assessment": assessment, "trace": _append_trace(state, "cot_reasoning:ok")}
         except Exception as exc:  # timeout, cuota (429/503), JSON inválido...
-            matcher.open_circuit(type(exc).__name__)
+            matcher.record_llm_failure(exc)
             return {"llm_assessment": None, "trace": _append_trace(state, f"cot_reasoning:{type(exc).__name__}")}
 
     def score(state: EvaluationState) -> EvaluationState:

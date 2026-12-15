@@ -1232,6 +1232,7 @@ describe('Workspace State & Pure Reducer Helpers', () => {
 
       const counts = computeCrmCounts([offCareerJob, trackedLegacyJob], {
         includeDiscardedAi: true,
+        now: fixedNow,
       });
       expect(counts.todas).toBe(1);
       expect(counts.to_apply).toBe(1);

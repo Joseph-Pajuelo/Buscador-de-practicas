@@ -65,6 +65,15 @@ def test_role_level_distinguishes_pro_egresado_from_preprofesional():
         == "preprofesional"
     )
 
+    # Completed technical/university studies must classify as profesional rather than unknown
+    assert (
+        extract_role_level(
+            "Practicante de Tecnología de la Información",
+            "REQUISITOS: Estudios concluidos TECNICOS o UNIVERSITARIOS en Computación e Informática.",
+        )
+        == "profesional"
+    )
+
 
 def test_boilerplate_stripping_prevents_false_student_or_data_category():
     raw_with_footer = (

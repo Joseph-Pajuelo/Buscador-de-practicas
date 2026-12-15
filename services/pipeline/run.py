@@ -5,7 +5,7 @@ Orquestador Principal del Pipeline de Ingesta, Normalización y Evaluación con 
 Flujo de ejecución en 3 etapas:
 1. Extracción multi-portal (5 adapters), filtro determinista de relevancia TI/Sistemas
    y deduplicación criptográfica SHA-256.
-2. Evaluación híbrida mediante grafo LangGraph (pre-filtro 0 tokens + Gemini 3.8 Flash CoT
+2. Evaluación híbrida mediante grafo LangGraph (pre-filtro 0 tokens + Gemini 4 Hydrogen CoT
    con Circuit Breaker y degradación elegante a motor heurístico).
 3. Consolidación de métricas de recomendación y purga de vacantes expiradas (> 21 días)
    protegiendo aquellas que tienen seguimiento activo en el CRM de usuarios.
@@ -172,10 +172,10 @@ def run_pipeline(
     )
 
     # ------------------------------------------------------------------------
-    # Etapa 2: Evaluación Híbrida (Pre-filtro + Gemini 3.8 Flash con Circuit Breaker)
+    # Etapa 2: Evaluación Híbrida (Pre-filtro + Gemini 4 Hydrogen con Circuit Breaker)
     # ------------------------------------------------------------------------
     matcher = JobMatcherAI()
-    pending_jobs = db.get_pending_listings(limit=300)
+    pending_jobs = db.get_pending_listings(limit=400)
     if on_progress:
         on_progress(f"Evaluando {len(pending_jobs)} vacantes pendientes...", 0.85)
 

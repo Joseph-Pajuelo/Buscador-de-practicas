@@ -121,7 +121,7 @@ class PracticasPeAdapter(BaseJobAdapter):
             for cat_url in self.CATEGORY_URLS:
                 if len(results) >= limit:
                     break
-                for page in (1, 2):
+                for page in (1, 2, 3):
                     if len(results) >= limit:
                         break
                     try:
@@ -159,6 +159,7 @@ class PracticasPeAdapter(BaseJobAdapter):
                         if raw_offer_count == 0:
                             break
 
+                        page_had_recent = False
                         for href, anchor_text in offer_links:
                             if len(results) >= limit:
                                 break
@@ -170,6 +171,7 @@ class PracticasPeAdapter(BaseJobAdapter):
                                 published_at = extract_json_ld_date_posted(detail_resp.text)
                                 if not is_within_max_age_days(published_at, max_days=21):
                                     continue
+                                page_had_recent = True
 
                                 detail_soup = BeautifulSoup(detail_resp.text, "html.parser")
 
@@ -203,6 +205,9 @@ class PracticasPeAdapter(BaseJobAdapter):
                             except Exception as e:
                                 logger.error(f"Error procesando detalle {href}: {e}")
                                 continue
+
+                        if offer_links and not page_had_recent:
+                            break
 
                     except Exception as e:
                         logger.error(f"Error al consultar categoría {cat_url} (p={page}): {e}")

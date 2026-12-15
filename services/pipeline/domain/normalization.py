@@ -630,7 +630,7 @@ def extract_role_level(title: Optional[str] = None, raw_description: Optional[st
         return "preprofesional"
 
     has_desc_pro = bool(re.search(
-        r"\b(practicante\s+profesional|practicas\s+profesionales|practica\s+profesional|convenio\s+de\s+practicas\s+profesionales|egresado|egresados|egresada|egresadas|bachiller|bachilleres|graduado|titulado|recien\s+egresad[oa]s?)\b",
+        r"\b(practicante\s+profesional|practicas\s+profesionales|practica\s+profesional|convenio\s+de\s+practicas\s+profesionales|egresado|egresados|egresada|egresadas|bachiller|bachilleres|graduado|titulado|recien\s+egresad[oa]s?|estudios\s+(?:concluidos|culminados|terminados|completos)|carrera\s+(?:concluida|culminada|terminada|completa))\b",
         norm_desc,
     )) and not bool(re.search(r"\b(no\s+egresado|sin\s+egresar|abstenerse\s+egresados)\b", norm_desc))
 

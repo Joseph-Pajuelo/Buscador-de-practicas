@@ -24,6 +24,14 @@ SEARCH_KEYWORDS = [
     "practicante tecnologia",
     "practicante transformacion digital",
     "practicante proyectos ti",
+    "practicante backend",
+    "practicante frontend",
+    "practicante full stack",
+    "practicante devops",
+    "practicante automatizacion",
+    "practicante redes",
+    "software intern",
+    "data intern",
 ]
 
 SEARCH_LOCATION = "Lima, Peru"

@@ -608,7 +608,7 @@ export function extractRoleLevel(
 
   // 2. Description checks (full text with footer and legal boilerplate removed)
   const hasDescPro =
-    /\b(practicante profesional|practicas profesionales|practica profesional|convenio de practicas profesionales|egresado|egresados|egresada|egresadas|bachiller|bachilleres|graduado|titulado|recien egresad[oa]s?)\b/.test(
+    /\b(practicante profesional|practicas profesionales|practica profesional|convenio de practicas profesionales|egresado|egresados|egresada|egresadas|bachiller|bachilleres|graduado|titulado|recien egresad[oa]s?|estudios (?:concluidos|culminados|terminados|completos)|carrera (?:concluida|culminada|terminada|completa))\b/.test(
       normDesc
     ) && !/\b(no egresado|sin egresar|abstenerse egresados)\b/.test(normDesc);
 

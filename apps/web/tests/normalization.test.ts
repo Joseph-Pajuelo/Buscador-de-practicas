@@ -368,6 +368,14 @@ describe('Lima Job Normalization Extractor', () => {
       });
       expect(resUnknown.role_level).toBe('unknown');
 
+      // Completed technical/university studies -> profesional (not unknown)
+      const resCompleted = normalizeJobMetadata({
+        title: 'Practicante de Tecnología de la Información',
+        raw_description:
+          'REQUISITOS: Estudios concluidos TECNICOS o UNIVERSITARIOS en Computación e Informática.',
+      });
+      expect(resCompleted.role_level).toBe('profesional');
+
       // Discrepancy regression cases (FINANTY PRO, Software Developer Intern Profesional, Egresados + Convenio)
       const resProParen = normalizeJobMetadata({
         title: 'Practicante PRO (profesional) de Inteligencia y Automatización',

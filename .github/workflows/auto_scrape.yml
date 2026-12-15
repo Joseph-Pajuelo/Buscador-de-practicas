@@ -1,11 +1,13 @@
-name: Auto-Scan Job Portals (7 AM & 2 PM Peru)
+name: Auto-Scan Job Portals (7 AM, 12 PM & 5 PM Peru)
 
 on:
   schedule:
     # 12:17 UTC = 07:17 AM Hora Perú (UTC-5) — minuto fuera de :00 para evitar congestión en GitHub Actions
     - cron: "17 12 * * *"
-    # 19:23 UTC = 02:23 PM Hora Perú (UTC-5) — minuto fuera de :00 para evitar congestión en GitHub Actions
-    - cron: "23 19 * * *"
+    # 17:23 UTC = 12:23 PM Hora Perú (UTC-5)
+    - cron: "23 17 * * *"
+    # 22:41 UTC = 05:41 PM Hora Perú (UTC-5)
+    - cron: "41 22 * * *"
   workflow_dispatch: # Permite ejecutar el escaneo en la nube manualmente con 1 clic en GitHub
 
 permissions:
@@ -14,7 +16,7 @@ permissions:
 jobs:
   scrape-and-evaluate:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - name: Validar secrets requeridos en GitHub Actions
         env:
@@ -58,4 +60,4 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
         run: |
-          python services/pipeline/run.py --limit 40 --backend supabase
+          python services/pipeline/run.py --limit 80 --backend supabase

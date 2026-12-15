@@ -4,8 +4,11 @@ Garantiza compatibilidad IPv4/IPv6 desde GitHub Actions y aislamiento multiusuar
 """
 import os
 import logging
+import time
 from datetime import datetime, timedelta, timezone
-from typing import Optional, List, Tuple, Set, Dict, Any
+from typing import Optional, List, Tuple, Set, Dict, Any, Callable
+
+import httpx
 
 from domain.models import JobListing, JobEvaluation
 from domain.enums import JobSource, Modality
@@ -18,6 +21,8 @@ class SupabaseRepository(JobRepository):
     """
     Implementación de JobRepository conectada a Supabase Cloud mediante `service_role`.
     """
+
+    RETRY_DELAYS: Tuple[float, ...] = (2.0, 4.0, 8.0)
 
     def __init__(
         self,
@@ -39,27 +44,91 @@ class SupabaseRepository(JobRepository):
             from supabase import create_client
             self.client = create_client(self.url, self.service_role_key)
 
+    @staticmethod
+    def _is_transient_error(exc: Exception) -> bool:
+        if isinstance(exc, (httpx.HTTPError, TimeoutError, ConnectionError, OSError)):
+            return True
+        code = str(getattr(exc, "code", "") or "").strip()
+        if code in {"408", "429", "500", "502", "503", "504", "520", "521", "522", "523", "524"}:
+            return True
+        msg = str(exc).lower()
+        return any(
+            marker in msg
+            for marker in (
+                "status 408",
+                "status 429",
+                "status 500",
+                "status 502",
+                "status 503",
+                "status 504",
+                "status 520",
+                "status 521",
+                "status 522",
+                "status 523",
+                "status 524",
+                "connection timed out",
+                "timed out",
+                "temporarily unavailable",
+                "bad gateway",
+                "service unavailable",
+                "gateway timeout",
+                "cloudflare",
+            )
+        )
+
+    def _execute_with_retry(self, fn: Callable[[], Any], operation: str) -> Any:
+        delays = self.RETRY_DELAYS
+        for attempt in range(len(delays) + 1):
+            try:
+                return fn()
+            except Exception as exc:
+                if attempt < len(delays) and self._is_transient_error(exc):
+                    delay = delays[attempt]
+                    logger.warning(
+                        f"[Supabase] Error transitorio en {operation} ({type(exc).__name__}), "
+                        f"reintentando en {delay:.0f}s (intento {attempt + 1}/{len(delays)})..."
+                    )
+                    time.sleep(delay)
+                    continue
+                raise
+
+    def _fetch_all_paginated(
+        self,
+        build_query: Callable[[], Any],
+        operation: str,
+        page_size: int = 1000,
+    ) -> List[Dict[str, Any]]:
+        all_rows: List[Dict[str, Any]] = []
+        offset = 0
+        while True:
+            def _run(cur_offset: int = offset):
+                query = build_query()
+                if hasattr(query, "range"):
+                    query = query.range(cur_offset, cur_offset + page_size - 1)
+                return query, query.execute()
+
+            query, resp = self._execute_with_retry(_run, f"{operation}[offset={offset}]")
+            rows = resp.data or []
+            all_rows.extend(rows)
+            if not hasattr(query, "range") or len(rows) < page_size:
+                break
+            offset += page_size
+        return all_rows
+
     # ========================================================================
     # 1. Deduplicación de URLs y Almacenamiento Enriquecido de Vacantes
     # ========================================================================
     def get_known_urls(self) -> Set[str]:
         """Obtiene todas las URLs registradas en job_listings paginando más allá del límite de 1,000 filas."""
         urls: Set[str] = set()
-        page_size = 1000
-        offset = 0
         try:
-            while True:
-                query = self.client.table("job_listings").select("url")
-                if hasattr(query, "range"):
-                    query = query.range(offset, offset + page_size - 1)
-                resp = query.execute()
-                rows = resp.data or []
-                for row in rows:
-                    if row.get("url"):
-                        urls.add(row["url"])
-                if not hasattr(query, "range") or len(rows) < page_size:
-                    break
-                offset += page_size
+            rows = self._fetch_all_paginated(
+                lambda: self.client.table("job_listings").select("url"),
+                "get_known_urls",
+            )
+            for row in rows:
+                if row.get("url"):
+                    urls.add(row["url"])
             return urls
         except Exception as e:
             logger.error(f"Error fetching known URLs from Supabase: {e}")
@@ -108,19 +177,25 @@ class SupabaseRepository(JobRepository):
         }
 
         # Verificar existencia previa por deduplication_hash para no sobreescribir el status EVALUATED
-        existing = (
-            self.client.table("job_listings")
-            .select("id")
-            .eq("deduplication_hash", listing.deduplication_hash)
-            .execute()
+        existing = self._execute_with_retry(
+            lambda: (
+                self.client.table("job_listings")
+                .select("id")
+                .eq("deduplication_hash", listing.deduplication_hash)
+                .execute()
+            ),
+            "insert_listing.select_existing",
         )
         if existing.data and len(existing.data) > 0:
             return existing.data[0]["id"], False
 
-        resp = (
-            self.client.table("job_listings")
-            .upsert(payload, on_conflict="deduplication_hash")
-            .execute()
+        resp = self._execute_with_retry(
+            lambda: (
+                self.client.table("job_listings")
+                .upsert(payload, on_conflict="deduplication_hash")
+                .execute()
+            ),
+            "insert_listing.upsert",
         )
         row_id = resp.data[0]["id"] if (resp.data and len(resp.data) > 0) else None
         return row_id, True
@@ -154,20 +229,36 @@ class SupabaseRepository(JobRepository):
             "engine": evaluation.engine or "heuristic",
         }
 
-        self.client.table("job_evaluations").upsert(
-            eval_payload, on_conflict="listing_id,profile_id"
-        ).execute()
-        self.client.table("job_listings").update({"status": "EVALUATED"}).eq("id", listing_id).execute()
+        self._execute_with_retry(
+            lambda: (
+                self.client.table("job_evaluations")
+                .upsert(eval_payload, on_conflict="listing_id,profile_id")
+                .execute()
+            ),
+            "insert_evaluation.upsert",
+        )
+        self._execute_with_retry(
+            lambda: (
+                self.client.table("job_listings")
+                .update({"status": "EVALUATED"})
+                .eq("id", listing_id)
+                .execute()
+            ),
+            "insert_evaluation.mark_evaluated",
+        )
 
     def get_pending_listings(self, limit: int = 200) -> List[Tuple[int, JobListing]]:
         """Recupera las vacantes pendientes de evaluación más recientes."""
-        resp = (
-            self.client.table("job_listings")
-            .select("*")
-            .eq("status", "PENDING_EVALUATION")
-            .order("created_at", desc=True)
-            .limit(limit)
-            .execute()
+        resp = self._execute_with_retry(
+            lambda: (
+                self.client.table("job_listings")
+                .select("*")
+                .eq("status", "PENDING_EVALUATION")
+                .order("created_at", desc=True)
+                .limit(limit)
+                .execute()
+            ),
+            "get_pending_listings",
         )
         results = []
         for row in resp.data or []:
@@ -200,20 +291,28 @@ class SupabaseRepository(JobRepository):
 
     def reset_evaluations(self) -> None:
         """Limpia evaluaciones del catálogo base (profile_id IS NULL) y marca vacantes como pendientes."""
-        self.client.table("job_evaluations").delete().is_("profile_id", "null").execute()
-        self.client.table("job_listings").update({"status": "PENDING_EVALUATION"}).neq("id", 0).execute()
+        self._execute_with_retry(
+            lambda: self.client.table("job_evaluations").delete().is_("profile_id", "null").execute(),
+            "reset_evaluations.delete",
+        )
+        self._execute_with_retry(
+            lambda: self.client.table("job_listings").update({"status": "PENDING_EVALUATION"}).neq("id", 0).execute(),
+            "reset_evaluations.mark_pending",
+        )
 
     def get_all_evaluated_jobs(self) -> List[Dict[str, Any]]:
         """Recupera todas las vacantes evaluadas del catálogo base (profile_id IS NULL) ordenadas por puntaje."""
-        resp = (
-            self.client.table("job_evaluations")
-            .select("*, job_listings(*)")
-            .is_("profile_id", "null")
-            .order("final_ranking_score", desc=True)
-            .execute()
+        rows = self._fetch_all_paginated(
+            lambda: (
+                self.client.table("job_evaluations")
+                .select("*, job_listings(*)")
+                .is_("profile_id", "null")
+                .order("final_ranking_score", desc=True)
+            ),
+            "get_all_evaluated_jobs",
         )
         flat_results = []
-        for row in resp.data or []:
+        for row in rows:
             listing = row.get("job_listings") or {}
             combined = {
                 "id": listing.get("id", row.get("listing_id")),
@@ -261,20 +360,22 @@ class SupabaseRepository(JobRepository):
             datetime.now(timezone(timedelta(hours=-5))) - timedelta(days=max_age_days)
         ).strftime("%Y-%m-%d")
         try:
-            states_resp = self.client.table("user_job_states").select("listing_id").execute()
+            states_rows = self._fetch_all_paginated(
+                lambda: self.client.table("user_job_states").select("listing_id"),
+                "purge_expired_listings.user_job_states",
+            )
             protected_ids = {
                 row["listing_id"]
-                for row in (states_resp.data or [])
+                for row in states_rows
                 if row.get("listing_id") is not None
             }
 
-            listings_resp = (
-                self.client.table("job_listings")
-                .select("id, published_date, created_at")
-                .execute()
+            listings_rows = self._fetch_all_paginated(
+                lambda: self.client.table("job_listings").select("id, published_date, created_at"),
+                "purge_expired_listings.job_listings",
             )
             expired_ids = []
-            for row in listings_resp.data or []:
+            for row in listings_rows:
                 row_id = row.get("id")
                 if row_id is None or row_id in protected_ids:
                     continue
@@ -286,7 +387,10 @@ class SupabaseRepository(JobRepository):
 
             for i in range(0, len(expired_ids), 200):
                 batch = expired_ids[i : i + 200]
-                self.client.table("job_listings").delete().in_("id", batch).execute()
+                self._execute_with_retry(
+                    lambda b=batch: self.client.table("job_listings").delete().in_("id", b).execute(),
+                    f"purge_expired_listings.delete_batch_{i}",
+                )
 
             logger.info(
                 f"Purga de vacantes >{max_age_days} días (<{cutoff_date}): {len(expired_ids)} eliminadas."
