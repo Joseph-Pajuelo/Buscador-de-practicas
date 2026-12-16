@@ -28,7 +28,7 @@ export function RouteLoadingShell({
         <div className="p-4 border-b border-[#E2E8F0] flex items-center gap-3">
           <BrandMark size="sm" />
           <div className="min-w-0">
-            <span className="font-extrabold text-slate-900 tracking-tight text-base leading-tight block truncate">
+            <span className="font-extrabold text-slate-900 tracking-tight text-[15px] leading-tight block truncate">
               {BRAND_NAME}
             </span>
             <span className="text-[11px] font-medium text-[#2563EB] block truncate">

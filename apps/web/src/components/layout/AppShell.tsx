@@ -270,7 +270,7 @@ export function AppShell({
             <BrandMark size="md" className="drop-shadow-xs group-hover:scale-[1.03] transition-transform duration-150" />
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
-                <span className="font-extrabold text-slate-900 tracking-tight text-lg truncate group-hover:text-[#2563EB] transition-colors">
+                <span className="font-extrabold text-slate-900 tracking-tight text-base leading-tight truncate group-hover:text-[#2563EB] transition-colors">
                   {BRAND_NAME}
                 </span>
               </div>

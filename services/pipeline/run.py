@@ -264,7 +264,7 @@ def run_pipeline(
 if __name__ == "__main__":
     import argparse
 
-    parser = argparse.ArgumentParser(description="Job Hunter Agent Pipeline")
+    parser = argparse.ArgumentParser(description="Chapa tu práctica — Pipeline de Ingesta y Evaluación")
     parser.add_argument("--limit", type=int, default=40, help="Límite de vacantes por portal")
     parser.add_argument("--min-score", type=float, default=50.0, help="Puntaje mínimo recomendado")
     parser.add_argument(

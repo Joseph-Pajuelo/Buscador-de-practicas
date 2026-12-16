@@ -1,4 +1,4 @@
-# 🚀 Guía de Despliegue en Producción — Job Hunter Platform
+# 🚀 Guía de Despliegue en Producción — Chapa tu práctica
 
 Esta guía detalla paso a paso cómo desplegar la plataforma completa (**Next.js Web**, **Pipeline de IA & Scraping**, y **Base de Datos Supabase con RLS**) desde cero hasta producción.
 

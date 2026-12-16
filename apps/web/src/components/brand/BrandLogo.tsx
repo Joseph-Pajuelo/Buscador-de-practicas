@@ -2,7 +2,7 @@
 
 import React from 'react';
 
-export const BRAND_NAME = 'ChambaPulse';
+export const BRAND_NAME = 'Chapa tu práctica';
 export const BRAND_TAGLINE = 'Prácticas Perú';
 
 export interface BrandMarkProps {
@@ -17,8 +17,8 @@ const SIZE_CLASSES: Record<NonNullable<BrandMarkProps['size']>, string> = {
 };
 
 /**
- * Custom ChambaPulse geometric vector emblem:
- * Andean Chakana stepped cross paired with a Peruvian crimson & cobalt compass needle.
+ * Custom Chapa tu práctica geometric vector emblem:
+ * Cobalt & deep-navy origami launch plane paired with an emerald momentum spark.
  */
 export function BrandMark({ size = 'md', className = '' }: BrandMarkProps) {
   return (
@@ -28,7 +28,7 @@ export function BrandMark({ size = 'md', className = '' }: BrandMarkProps) {
       aria-hidden="true"
       className={`${SIZE_CLASSES[size]} shrink-0 ${className}`.trim()}
     >
-      <rect width="64" height="64" rx="16" fill="#FFFFFF" />
+      <rect width="64" height="64" rx="16" fill="#F8FAFC" />
       <rect
         x="3"
         y="3"
@@ -36,36 +36,20 @@ export function BrandMark({ size = 'md', className = '' }: BrandMarkProps) {
         height="58"
         rx="14"
         stroke="#2563EB"
-        strokeWidth="5"
+        strokeWidth="4.5"
       />
+      {/* Upper wing */}
+      <path d="M13 31 L50 14 L28 38 Z" fill="#2563EB" />
+      {/* Lower wing */}
+      <path d="M31.5 41.5 L50 14 L40 50 Z" fill="#2563EB" />
+      {/* Center shadow fold */}
+      <path d="M28 38 L50 14 L31.5 41.5 L28 47 Z" fill="#0F172A" />
+      {/* Momentum emerald spark */}
       <path
-        d="M25 13H32V51H25V44H19V38H13V26H19V20H25V13Z"
-        fill="#2563EB"
+        d="M17 40.5 L18.3 43.7 L21.5 45 L18.3 46.3 L17 49.5 L15.7 46.3 L12.5 45 L15.7 43.7 Z"
+        fill="#10B981"
       />
-      <path
-        d="M32 13H39V20H45V26H51V38H45V44H39V51H32V13Z"
-        fill="#0F172A"
-      />
-      <path
-        d="M47.5 16.5L36.8 36.2L16.5 47.5L27.2 27.8L47.5 16.5Z"
-        fill="#FFFFFF"
-      />
-      <path
-        d="M45.5 18.5L35.4 35.1L28.9 28.6L45.5 18.5Z"
-        fill="#DC2626"
-      />
-      <path
-        d="M18.5 45.5L28.9 28.6L35.4 35.1L18.5 45.5Z"
-        fill="#1E3A8A"
-      />
-      <circle
-        cx="32"
-        cy="32"
-        r="3"
-        fill="#FFFFFF"
-        stroke="#0F172A"
-        strokeWidth="1.5"
-      />
+      <circle cx="22.5" cy="49.5" r="1.7" fill="#10B981" />
     </svg>
   );
 }

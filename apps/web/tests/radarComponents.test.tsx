@@ -470,7 +470,7 @@ describe('Radar Layout: AppShell, FilterSidebar & JobCard UI Components', () => 
       // Desktop sidebar (widened to fit Mis Postulaciones cleanly without truncation)
       expect(html).toContain('<aside');
       expect(html).toContain('w-[252px]');
-      expect(html).toContain('ChambaPulse');
+      expect(html).toContain('Chapa tu práctica');
       expect(html).not.toContain('Radar Inteligente');
       expect(html).toContain('Radar');
       expect(html).toContain('Mis Postulaciones');
@@ -514,7 +514,7 @@ describe('Radar Layout: AppShell, FilterSidebar & JobCard UI Components', () => 
       expect(html).toContain('Ingresar');
       expect(html).toContain('Iniciar sesión');
       // Logo link has focus:outline-none and main screen redirect label + section-enter wrapper
-      expect(html).toContain('aria-label="ChambaPulse - Ir a la pantalla principal"');
+      expect(html).toContain('aria-label="Chapa tu práctica - Ir a la pantalla principal"');
       expect(html).toContain('focus:outline-none');
       expect(html).toContain('section-enter');
     });

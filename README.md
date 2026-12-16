@@ -1,4 +1,4 @@
-# 🎯 ChambaPulse (`Buscador-de-practicas`) — Radar Inteligente de Prácticas Preprofesionales
+# 🎯 Chapa tu práctica (`Buscador-de-practicas`) — Radar Inteligente de Prácticas Preprofesionales
 
 ![Next.js](https://img.shields.io/badge/Next.js-15-000000?logo=next.js&logoColor=white)
 ![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)
@@ -23,7 +23,7 @@ Buscar prácticas preprofesionales en tecnología, datos y desarrollo de softwar
 2. **Ofertas trampa y filtros engañosos:** Convocatorias tituladas *"Practicante"* que exigen egresados/titulados (*Practicante Profesional*) o años de experiencia previa, además de vacantes expiradas que siguen circulando.
 3. **Pérdida de trazabilidad:** Dificultad para llevar control de a qué ofertas se postuló, notas personales y avances en el proceso de selección.
 
-**ChambaPulse** combina un **pipeline automatizado de datos e IA (Python)** con una **plataforma web moderna (Next.js 15 + Supabase)**:
+**Chapa tu práctica** combina un **pipeline automatizado de datos e IA (Python)** con una **plataforma web moderna (Next.js 15 + Supabase)**:
 * **Extracción Multi-Portal:** 5 adaptadores especializados para portales peruanos (`Bumeran`, `LinkedIn Guest API`, `CompuTrabajo`, `Practicas.pe`, `CVMatcher`) con manejo de sesiones HTTPX, APIs REST internas y parseo SSR.
 * **Deduplicación Criptográfica & Normalización:** Hash `SHA-256(empresa_normalizada + título_normalizado)`, control de URLs conocidas, detección de clientes detrás de agencias de reclutamiento y clasificación geográfica por distritos de Lima.
 * **Evaluación Inteligente con LangGraph + Gemini:** Filtro determinista de relevancia TI/Sistemas + pre-filtro de 0 tokens para descartar egresados/ofertas trampa + inferencia con **Google Gemini (`gemini-4-hydrogen`)** bajo esquemas estrictos **Pydantic V2** (Chain-of-Thought) y protección mediante **Circuit Breaker** con reintentos transitorios y degradación heurística.
