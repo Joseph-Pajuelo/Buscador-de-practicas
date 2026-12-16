@@ -24,10 +24,6 @@ const jetbrainsMono = JetBrains_Mono({
 export const metadata: Metadata = {
   title: 'Chapa tu práctica · Prácticas Perú',
   description: 'Radar de prácticas preprofesionales y primer empleo en Lima y todo el Perú',
-  icons: {
-    icon: '/icon.svg',
-    shortcut: '/icon.svg',
-  },
 };
 
 export default function RootLayout({
